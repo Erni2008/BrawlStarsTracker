@@ -29,7 +29,7 @@ jobs:
           node-version: 22
       - name: Fetch live map rotation
         env:
-          BRAWL_API_TOKEN: ${{ secrets.BRAWL_API_TOKEN }}
+          BRAWL_API_TOKEN: ${{ secrets.BRAWL_API_TOKEN || secrets.BRAWL_API_KEY }}
         run: node scripts/fetch-rotation.mjs
       - name: Assemble site
         run: |
