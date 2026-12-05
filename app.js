@@ -1,5 +1,5 @@
 const BSINFO_BASE = "https://api.bsinfox.com";
-const BRAWLAPI_EVENTS = "https://api.brawlapi.com/v1/events";
+const ROTATION_URL = "./data/rotation.json";
 const STORAGE_KEY = "brawl_tracker_pwa_state_v1";
 
 const i18n = {
@@ -34,7 +34,12 @@ const i18n = {
     sortRank: "Ранг",
     sortName: "Имя",
     currentMaps: "Сейчас в игре",
-    currentMapsHint: "Активные карты и режимы из BrawlAPI.",
+    currentMapsHint: "Живая ротация из официального API Supercell.",
+    mapsUpdated: "Обновлено",
+    endsIn: "Закончится через",
+    startsIn: "Начнётся через",
+    noUpcoming: "Следующие карты пока не объявлены.",
+    mapsUnavailable: "Ротация карт сейчас недоступна. Попробуй позже.",
     upcomingMaps: "Следующие карты",
     upcomingMapsHint: "Отдельный список будущей ротации.",
     historyTitle: "История кубков",
@@ -114,7 +119,12 @@ const i18n = {
     sortRank: "Rank",
     sortName: "Name",
     currentMaps: "Live maps",
-    currentMapsHint: "Active maps and modes from BrawlAPI.",
+    currentMapsHint: "Live rotation from the official Supercell API.",
+    mapsUpdated: "Updated",
+    endsIn: "Ends in",
+    startsIn: "Starts in",
+    noUpcoming: "Upcoming maps are not announced yet.",
+    mapsUnavailable: "Map rotation is unavailable right now. Try again later.",
     upcomingMaps: "Upcoming maps",
     upcomingMapsHint: "Future rotation separated from live maps.",
     historyTitle: "Trophy history",
@@ -240,10 +250,10 @@ function loadState() {
       syncIntervalMinutes: saved.syncIntervalMinutes || 10,
       trophyGoal: saved.trophyGoal || null,
       snapshots: Array.isArray(saved.snapshots) ? saved.snapshots : [],
-      maps: saved.maps || { current: [], upcoming: [], fetchedAt: null }
+      maps: saved.maps && Array.isArray(saved.maps.events) ? saved.maps : { events: [], fetchedAt: null }
     };
   } catch {
-    return { language: "ru", playerTag: "", syncIntervalMinutes: 10, trophyGoal: null, snapshots: [], maps: { current: [], upcoming: [], fetchedAt: null } };
+    return { language: "ru", playerTag: "", syncIntervalMinutes: 10, trophyGoal: null, snapshots: [], maps: { events: [], fetchedAt: null } };
   }
 }
 
@@ -555,26 +565,68 @@ function renderBrawlers(latest) {
   }).join("");
 }
 
+function splitRotation(now = Date.now()) {
+  const events = (state.maps.events || []).filter((e) => e && e.endTime && Date.parse(e.endTime) > now);
+  const current = events.filter((e) => !e.startTime || Date.parse(e.startTime) <= now);
+  const upcoming = events.filter((e) => e.startTime && Date.parse(e.startTime) > now)
+    .sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime));
+  const bySlot = (a, b) => (a.slotId ?? 99) - (b.slotId ?? 99);
+  return { current: current.sort(bySlot), upcoming };
+}
+
+function formatLeft(ms) {
+  const min = Math.max(0, Math.round(ms / 60000));
+  const h = Math.floor(min / 60), m = min % 60;
+  const ru = state.language === "ru";
+  if (h >= 24) return `${Math.floor(h / 24)}${ru ? "д" : "d"} ${h % 24}${ru ? "ч" : "h"}`;
+  return h ? `${h}${ru ? "ч" : "h"} ${m}${ru ? "м" : "m"}` : `${m}${ru ? "м" : "m"}`;
+}
+
+function mapImage(event) {
+  return event.mapId ? `https://cdn.brawlify.com/maps/regular/${event.mapId}.png` : "";
+}
+
+function modeName(mode) {
+  if (!mode) return "";
+  const spaced = String(mode).replace(/([a-z])([A-Z])/g, "$1 $2");
+  return localizeMode(spaced.charAt(0).toUpperCase() + spaced.slice(1));
+}
+
 function renderMaps() {
-  renderMapList(els.currentMaps, state.maps.current, "now");
-  renderMapList(els.upcomingMaps, state.maps.upcoming, "soon");
+  const { current, upcoming } = splitRotation();
+  state.mapsView = { now: current, soon: upcoming };
+  renderMapList(els.currentMaps, current, "now");
+  renderMapList(els.upcomingMaps, upcoming, "soon");
+  const info = document.querySelector("#mapsUpdated");
+  if (info) {
+    info.textContent = state.maps.fetchedAt
+      ? `${t("mapsUpdated")}: ${new Date(state.maps.fetchedAt).toLocaleString(state.language === "ru" ? "ru-RU" : "en-US")}`
+      : "";
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 function renderMapList(container, maps, kind) {
   if (!maps.length) {
-    container.innerHTML = `<div class="empty">${t("noMaps")}</div>`;
+    const key = state.maps.reason === "no-token" || state.maps.reason === "fetch-failed" ? "mapsUnavailable" : "noMaps";
+    container.innerHTML = `<div class="empty">${t(kind === "soon" && state.maps.ok ? "noUpcoming" : key)}</div>`;
     return;
   }
-  container.innerHTML = maps.slice(0, kind === "now" ? 12 : 18).map((event, index) => {
-    const map = event.map || {};
-    const image = map.imageUrl || map.imageUrl2 || (map.id ? `https://cdn.brawlify.com/maps/regular/${map.id}.png` : "");
-    const mode = map.gameMode?.name || event.mode?.name || event.mode || "";
+  const now = Date.now();
+  container.innerHTML = maps.map((event, index) => {
+    const image = mapImage(event);
+    const left = kind === "now"
+      ? `${t("endsIn")} ${formatLeft(Date.parse(event.endTime) - now)}`
+      : `${t("startsIn")} ${formatLeft(Date.parse(event.startTime) - now)}`;
     return `
       <button class="map-card" type="button" data-map-kind="${kind}" data-map-index="${index}">
-        ${image ? `<img src="${image}" alt="${map.name || "Map"}" loading="lazy">` : ""}
-        <span>${localizeMode(mode)}</span>
-        <strong>${map.name || "-"}</strong>
-        <small>${t(kind)}</small>
+        ${image ? `<img src="${image}" alt="${escapeHtml(event.map)}" loading="lazy" onerror="this.remove()">` : ""}
+        <span>${escapeHtml(modeName(event.mode))}</span>
+        <strong>${escapeHtml(event.map || "-")}</strong>
+        <small>${left}</small>
       </button>
     `;
   }).join("");
@@ -687,32 +739,29 @@ async function syncNow() {
 
 async function loadMaps() {
   try {
-    const response = await fetch(BRAWLAPI_EVENTS);
+    const response = await fetch(`${ROTATION_URL}?t=${Date.now()}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(response.status);
     const payload = await response.json();
-    const current = (Array.isArray(payload) ? payload : payload.active || payload.events || []).map((event) => event.event || event);
-    const upcoming = (payload.upcoming || []).map((event) => event.event || event);
     state.maps = {
-      current,
-      upcoming,
-      fetchedAt: new Date().toISOString()
+      ok: Boolean(payload.ok),
+      reason: payload.reason || null,
+      events: Array.isArray(payload.events) ? payload.events : [],
+      fetchedAt: payload.fetchedAt || null
     };
     saveState();
-    renderMaps();
   } catch {
-    setStatus("bad", t("mapsError"));
+    if (!state.maps.events?.length) setStatus("bad", t("mapsError"));
   }
+  renderMaps();
 }
 
 function openMap(kind, index) {
-  const item = state.maps[kind === "now" ? "current" : "upcoming"][Number(index)];
+  const item = state.mapsView?.[kind]?.[Number(index)];
   if (!item) return;
-  const map = item.map || {};
-  const image = map.imageUrl || map.imageUrl2 || (map.id ? `https://cdn.brawlify.com/maps/regular/${map.id}.png` : "");
-  const mode = map.gameMode?.name || item.mode?.name || item.mode || "";
-  els.mapPreview.src = image;
-  els.mapPreview.alt = map.name || "Map";
-  els.mapDialogTitle.textContent = map.name || "-";
-  els.mapDialogMode.textContent = localizeMode(mode);
+  els.mapPreview.src = mapImage(item);
+  els.mapPreview.alt = item.map || "Map";
+  els.mapDialogTitle.textContent = item.map || "-";
+  els.mapDialogMode.textContent = modeName(item.mode);
   els.mapDialog.showModal();
 }
 
@@ -804,6 +853,10 @@ async function boot() {
   render();
   await loadMaps();
   scheduleAutoSync();
+  // Re-split by time every minute (maps rotate out on their own) and refetch every 10 min.
+  window.setInterval(renderMaps, 60_000);
+  window.setInterval(loadMaps, 10 * 60_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) loadMaps(); });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }

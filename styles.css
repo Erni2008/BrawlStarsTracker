@@ -1253,3 +1253,4 @@ select:focus {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+.maps-updated{margin-top:4px;font-size:12px;opacity:.6}
