@@ -176,6 +176,16 @@ const i18n = {
 };
 
 const modeTranslations = {
+  "super hockey": ["Супер-хоккей", "Super Hockey"],
+  "air hockey": ["Аэрохоккей", "Air Hockey"],
+  "trio showdown": ["Тройное столкновение", "Trio Showdown"],
+  "brawl arena": ["Арена", "Brawl Arena"],
+  "basket brawl": ["Баскетбол", "Basket Brawl"],
+  "deathmatch5v5": ["Схватка 5 на 5", "Deathmatch 5v5"],
+  "knockout5 v5": ["Нокаут 5 на 5", "Knockout 5v5"],
+  "knockout5v5": ["Нокаут 5 на 5", "Knockout 5v5"],
+  "brawl ball5v5": ["Броулбол 5 на 5", "Brawl Ball 5v5"],
+  "gem grab5v5": ["Захват кристаллов 5 на 5", "Gem Grab 5v5"],
   "gem grab": ["Захват кристаллов", "Gem Grab"],
   showdown: ["Столкновение", "Showdown"],
   "solo showdown": ["Одиночное столкновение", "Solo Showdown"],
