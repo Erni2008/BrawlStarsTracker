@@ -1,6 +1,6 @@
 // Network-first for the app itself so installed copies always pick up new versions;
 // cache is only an offline fallback. Rotation data is never cached by the SW.
-const CACHE_NAME = "brawl-tracker-pwa-v4";
+const CACHE_NAME = "brawl-tracker-pwa-v5";
 const APP_SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icons/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -21,8 +21,9 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin === self.location.origin && url.pathname.endsWith("/data/rotation.json")) return;
 
+  const sameOrigin = url.origin === self.location.origin;
   event.respondWith(
-    fetch(request)
+    fetch(sameOrigin ? new Request(request, { cache: "no-cache" }) : request)
       .then((response) => {
         if (response.ok && url.origin === self.location.origin) {
           const copy = response.clone();
