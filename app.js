@@ -763,6 +763,7 @@ async function syncNow() {
     saveState();
     setStatus("good", `${t("synced")} ${profile.name}: ${formatNumber(profile.trophies)} ${t("trophies")}.`);
     render();
+    if (!liveState().on) autoStartLive();
   } catch (error) {
     setStatus("bad", `${t("syncError")}: ${error.message}`);
   } finally {
@@ -996,14 +997,27 @@ function stopLive() {
 }
 
 function bindLive() {
-  document.querySelector("#liveToggle").addEventListener("click", () => (liveState().on ? stopLive() : startLive()));
+  document.querySelector("#liveToggle").addEventListener("click", () => {
+    const live = liveState();
+    live.manualOff = live.on; // remember only an explicit "off" from the user
+    live.on ? stopLive() : startLive();
+  });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && liveState().on) livePoll(); });
+  setLiveStatus(t("liveHint"), "");
   renderLive();
-  if (liveState().on) startLive();
+  autoStartLive();
+}
+
+// Live turns on by itself whenever a tag is known, unless the user switched it off.
+function autoStartLive() {
+  const live = liveState();
+  if (!live.on && !live.manualOff && normalizeTag(state.playerTag).length >= 3) startLive();
+  else if (live.on) startLive();
 }
 
 async function boot() {
   bindEvents();
+  setStatus("", t("statusReady"));
   bindLive();
   render();
   await loadMaps();
@@ -1012,8 +1026,24 @@ async function boot() {
   window.setInterval(renderMaps, 60_000);
   window.setInterval(loadMaps, 10 * 60_000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) loadMaps(); });
+  // Fresh profile on every open (plus the periodic auto sync).
+  if (state.playerTag) syncNow();
+  document.addEventListener("visibilitychange", () => {
+    const last = latestSnapshot();
+    if (!document.hidden && state.playerTag && (!last || Date.now() - Date.parse(last.capturedAt) > 5 * 60_000)) syncNow();
+  });
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    // Auto-update the app itself: check for a new version regularly and reload once it takes over.
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (hadController && !reloaded) { reloaded = true; location.reload(); }
+    });
+    navigator.serviceWorker.register("./sw.js").then((reg) => {
+      const check = () => reg.update().catch(() => {});
+      setInterval(check, 5 * 60_000);
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+    }).catch(() => {});
   }
 }
 
