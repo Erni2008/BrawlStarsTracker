@@ -52,6 +52,21 @@
       </section>
 
       <section id="dashboardTab" class="tab-panel active">
+        <article class="panel live-panel">
+          <div class="panel-head">
+            <div>
+              <h2><span id="liveDot" class="live-dot"></span> <span data-i18n="liveTitle">Катки в реальном времени</span></h2>
+              <p id="liveStatus" data-i18n="liveHint">Включи Live и играй — каждая катка появится здесь.</p>
+            </div>
+            <button id="liveToggle" class="live-toggle" type="button">Live</button>
+          </div>
+          <div class="live-summary">
+            <div><span data-i18n="liveSession">За сессию</span><strong id="liveSessionDelta">0</strong></div>
+            <div><span data-i18n="liveMatches">Каток</span><strong id="liveMatchCount">0</strong></div>
+            <div><span data-i18n="liveWL">Победы / поражения</span><strong id="liveWL">0 / 0</strong></div>
+          </div>
+          <div id="liveFeed" class="live-feed"></div>
+        </article>
         <div class="metric-grid">
           <article class="metric-card accent-green">
             <i class="metric-icon">⌁</i>

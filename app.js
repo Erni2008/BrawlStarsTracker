@@ -33,6 +33,17 @@ const i18n = {
     sortPower: "Сила",
     sortRank: "Ранг",
     sortName: "Имя",
+    liveTitle: "Катки в реальном времени",
+    liveHint: "Включи Live и играй — каждая катка появится здесь.",
+    liveSession: "За сессию",
+    liveMatches: "Каток",
+    liveWL: "Победы / поражения",
+    liveOn: "Live включён · проверка каждые 20 сек",
+    liveOff: "Live выключен",
+    liveNeedTag: "Сначала введи тег игрока.",
+    liveEmpty: "Пока каток нет. Сыграй бой — результат появится через ~20 сек после конца боя.",
+    liveError: "Нет связи с сервером, пробую снова…",
+    liveStreak: "серия",
     currentMaps: "Сейчас в игре",
     currentMapsHint: "Живая ротация из официального API Supercell.",
     mapsUpdated: "Обновлено",
@@ -118,6 +129,17 @@ const i18n = {
     sortPower: "Power",
     sortRank: "Rank",
     sortName: "Name",
+    liveTitle: "Live matches",
+    liveHint: "Turn on Live and play — every match shows up here.",
+    liveSession: "Session",
+    liveMatches: "Matches",
+    liveWL: "Wins / losses",
+    liveOn: "Live on · checking every 20 s",
+    liveOff: "Live off",
+    liveNeedTag: "Enter a player tag first.",
+    liveEmpty: "No matches yet. Play a game — it appears ~20 s after the battle ends.",
+    liveError: "Connection problem, retrying…",
+    liveStreak: "streak",
     currentMaps: "Live maps",
     currentMapsHint: "Live rotation from the official Supercell API.",
     mapsUpdated: "Updated",
@@ -260,7 +282,8 @@ function loadState() {
       syncIntervalMinutes: saved.syncIntervalMinutes || 10,
       trophyGoal: saved.trophyGoal || null,
       snapshots: Array.isArray(saved.snapshots) ? saved.snapshots : [],
-      maps: saved.maps && Array.isArray(saved.maps.events) ? saved.maps : { events: [], fetchedAt: null }
+      maps: saved.maps && Array.isArray(saved.maps.events) ? saved.maps : { events: [], fetchedAt: null },
+      live: saved.live && Array.isArray(saved.live.matches) ? saved.live : { on: false, matches: [], sessionStart: null }
     };
   } catch {
     return { language: "ru", playerTag: "", syncIntervalMinutes: 10, trophyGoal: null, snapshots: [], maps: { events: [], fetchedAt: null } };
@@ -858,8 +881,130 @@ function scheduleAutoSync() {
   }, Math.max(2, Number(state.syncIntervalMinutes || 10)) * 60_000);
 }
 
+// ---------- Live match tracking ----------
+// bsinfox has no battle log, but its player endpoint is uncached and live.
+// Polling it and diffing per-brawler trophies gives one entry per finished match.
+const LIVE_POLL_MS = 20_000;
+let liveTimer = null;
+let liveBaseline = null; // { trophies, brawlers: {id: {trophies, streak}} }
+
+function liveState() {
+  if (!state.live) state.live = { on: false, matches: [], sessionStart: null };
+  return state.live;
+}
+
+async function fetchLivePlayer(tag) {
+  const res = await fetch(`${BSINFO_BASE}/player/${encodeTag(tag)}?t=${Date.now()}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(res.status);
+  const data = (await res.json()).data;
+  if (!data?.brawlers) throw new Error("bad payload");
+  const brawlers = {};
+  for (const b of data.brawlers) brawlers[b.id] = { name: b.name, trophies: Number(b.trophies || 0), streak: Number(b.currentWinStreak || 0) };
+  return { name: data.name, trophies: Number(data.stats?.trophies || 0), brawlers };
+}
+
+function titleCase(name) {
+  return String(name || "").toLowerCase().replace(/(^|[\s-])\S/g, (c) => c.toUpperCase());
+}
+
+async function livePoll() {
+  const live = liveState();
+  if (!live.on || document.hidden) return;
+  try {
+    const now = await fetchLivePlayer(state.playerTag);
+    if (liveBaseline) {
+      const found = [];
+      for (const [id, b] of Object.entries(now.brawlers)) {
+        const prev = liveBaseline.brawlers[id];
+        if (prev && prev.trophies !== b.trophies) {
+          const delta = b.trophies - prev.trophies;
+          found.push({ at: new Date().toISOString(), brawlerId: Number(id), brawler: titleCase(b.name), delta, trophies: b.trophies, streak: b.streak, total: now.trophies });
+        }
+      }
+      if (found.length) {
+        live.matches = [...found, ...live.matches].slice(0, 200);
+        saveState();
+        if (navigator.vibrate) navigator.vibrate(found.some((m) => m.delta > 0) ? 60 : [40, 60, 40]);
+      }
+    }
+    liveBaseline = now;
+    els.heroTrophies.textContent = formatNumber(now.trophies);
+    setLiveStatus(t("liveOn"), "on");
+  } catch {
+    setLiveStatus(t("liveError"), "bad");
+  }
+  renderLive();
+}
+
+function setLiveStatus(text, kind) {
+  const el = document.querySelector("#liveStatus");
+  const dot = document.querySelector("#liveDot");
+  if (el) el.textContent = text;
+  if (dot) dot.className = `live-dot ${kind || ""}`;
+}
+
+function renderLive() {
+  const live = liveState();
+  const feed = document.querySelector("#liveFeed");
+  if (!feed) return;
+  const toggle = document.querySelector("#liveToggle");
+  toggle.classList.toggle("on", live.on);
+  toggle.textContent = live.on ? "■ Live" : "▶ Live";
+  const session = live.matches.filter((m) => !live.sessionStart || m.at >= live.sessionStart);
+  const sum = session.reduce((a, m) => a + m.delta, 0);
+  const sessionEl = document.querySelector("#liveSessionDelta");
+  sessionEl.textContent = formatDelta(sum);
+  sessionEl.className = deltaClass(sum);
+  document.querySelector("#liveMatchCount").textContent = session.length;
+  document.querySelector("#liveWL").textContent = `${session.filter((m) => m.delta > 0).length} / ${session.filter((m) => m.delta < 0).length}`;
+  if (!live.matches.length) {
+    feed.innerHTML = `<div class="empty">${t(live.on ? "liveEmpty" : "liveHint")}</div>`;
+    return;
+  }
+  const locale = state.language === "ru" ? "ru-RU" : "en-US";
+  feed.innerHTML = live.matches.slice(0, 30).map((m, i) => `
+    <div class="live-row ${m.delta > 0 ? "win" : "loss"} ${i === 0 && Date.now() - Date.parse(m.at) < 60_000 ? "fresh" : ""}">
+      <img src="https://cdn.brawlify.com/brawlers/borderless/${m.brawlerId}.png" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+      <div>
+        <strong>${escapeHtml(m.brawler)}</strong>
+        <span>${new Date(m.at).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })} · ${formatNumber(m.trophies)} 🏆${m.streak > 1 ? ` · ${t("liveStreak")} ${m.streak}🔥` : ""}</span>
+      </div>
+      <b class="${deltaClass(m.delta)}">${formatDelta(m.delta)}</b>
+    </div>
+  `).join("");
+}
+
+function startLive() {
+  const live = liveState();
+  if (els.playerTagInput.value.trim()) state.playerTag = normalizeTag(els.playerTagInput.value);
+  if (normalizeTag(state.playerTag).length < 3) { setLiveStatus(t("liveNeedTag"), "bad"); return; }
+  live.on = true;
+  live.sessionStart = new Date().toISOString();
+  liveBaseline = null;
+  saveState();
+  clearInterval(liveTimer);
+  liveTimer = setInterval(livePoll, LIVE_POLL_MS);
+  livePoll();
+}
+
+function stopLive() {
+  liveState().on = false;
+  saveState();
+  clearInterval(liveTimer);
+  setLiveStatus(t("liveOff"), "");
+  renderLive();
+}
+
+function bindLive() {
+  document.querySelector("#liveToggle").addEventListener("click", () => (liveState().on ? stopLive() : startLive()));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && liveState().on) livePoll(); });
+  renderLive();
+  if (liveState().on) startLive();
+}
+
 async function boot() {
   bindEvents();
+  bindLive();
   render();
   await loadMaps();
   scheduleAutoSync();
