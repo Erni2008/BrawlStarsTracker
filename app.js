@@ -309,6 +309,7 @@ function loadState() {
   for (const acc of Object.values(next.accounts)) {
     acc.snapshots = Array.isArray(acc.snapshots) ? acc.snapshots : [];
     acc.matches = Array.isArray(acc.matches) ? acc.matches : [];
+    compactAccount(acc);
   }
   // Views onto the active account (non-enumerable, so they are not saved twice).
   const empty = () => ({ snapshots: [], matches: [] });
@@ -333,8 +334,32 @@ function accountTags() {
   return Object.keys(state.accounts);
 }
 
+// Older snapshots only need per-brawler trophies (for deltas); full details live in the latest one.
+function compactSnapshot(snapshot) {
+  if (!snapshot?.brawlers?.length || snapshot.compact) return snapshot;
+  return { ...snapshot, compact: true, brawlers: snapshot.brawlers.map((b) => ({ id: b.id, trophies: b.trophies })) };
+}
+
+function compactAccount(acc) {
+  acc.snapshots = acc.snapshots.map((snap, i, all) => (i === all.length - 1 ? snap : compactSnapshot(snap)));
+  acc.matches = acc.matches.slice(0, 300);
+}
+
 function saveState() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return;
+    } catch (error) {
+      // Storage full: shrink the oldest history of every account and retry instead of failing.
+      for (const acc of Object.values(state.accounts)) {
+        compactAccount(acc);
+        const keep = Math.max(20, Math.floor(acc.snapshots.length * 0.6));
+        acc.snapshots = acc.snapshots.slice(-keep);
+        acc.matches = acc.matches.slice(0, Math.max(50, Math.floor(acc.matches.length * 0.6)));
+      }
+    }
+  }
 }
 
 function t(key) {
@@ -792,7 +817,13 @@ async function syncAccount(tag) {
   const acc = ensureAccount(tag);
   acc.name = profile.name;
   acc.trophies = profile.trophies;
-  acc.snapshots = [...acc.snapshots, profile].slice(-240);
+  const last = acc.snapshots.at(-1);
+  const sameDay = last && sameLocalDay(new Date(last.capturedAt), new Date(profile.capturedAt));
+  const lastIsDayStart = sameDay && acc.snapshots.filter((x) => sameLocalDay(new Date(x.capturedAt), new Date(profile.capturedAt))).length === 1;
+  // Nothing changed since the previous snapshot today: refresh it instead of piling up copies.
+  if (sameDay && !lastIsDayStart && last.trophies === profile.trophies) acc.snapshots[acc.snapshots.length - 1] = profile;
+  else acc.snapshots = [...acc.snapshots, profile].slice(-240);
+  compactAccount(acc);
   saveState();
   return profile;
 }
@@ -1016,9 +1047,21 @@ async function livePoll() {
 }
 
 // ---------- Accounts ----------
+// A session = the latest run of matches with no pause longer than 30 minutes (and not older than 30 min).
+function sessionMatches(acc) {
+  const out = [];
+  let prev = Date.now();
+  for (const m of acc?.matches || []) {
+    const at = Date.parse(m.at);
+    if (prev - at > 30 * 60_000) break;
+    out.push(m);
+    prev = at;
+  }
+  return out;
+}
+
 function sessionDelta(acc) {
-  const since = state.live.sessionStart;
-  return (acc.matches || []).filter((m) => !since || m.at >= since).reduce((a, m) => a + m.delta, 0);
+  return sessionMatches(acc).reduce((a, m) => a + m.delta, 0);
 }
 
 function renderAccounts() {
@@ -1091,7 +1134,7 @@ function renderLive() {
   const toggle = document.querySelector("#liveToggle");
   toggle.classList.toggle("on", live.on);
   toggle.textContent = live.on ? "■ Live" : "▶ Live";
-  const session = live.matches.filter((m) => !live.sessionStart || m.at >= live.sessionStart);
+  const session = sessionMatches({ matches: live.matches });
   const sum = session.reduce((a, m) => a + m.delta, 0);
   const sessionEl = document.querySelector("#liveSessionDelta");
   sessionEl.textContent = formatDelta(sum);
@@ -1121,7 +1164,6 @@ function startLive() {
   if (normalizeTag(state.playerTag).length < 3) { setLiveStatus(t("liveNeedTag"), "bad"); return; }
   ensureAccount(state.playerTag);
   live.on = true;
-  live.sessionStart = new Date().toISOString();
   for (const key of Object.keys(liveBaselines)) delete liveBaselines[key];
   saveState();
   clearInterval(liveTimer);
