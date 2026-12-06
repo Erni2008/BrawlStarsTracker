@@ -1277,3 +1277,14 @@ select:focus {
 .live-row strong { display: block; }
 .live-row span { font-size: 12px; opacity: .65; }
 .live-row b { font-size: 20px; }
+
+/* Account switcher */
+.account-bar { display: flex; gap: 8px; overflow-x: auto; padding: 10px 0 4px; scrollbar-width: none; }
+.account-bar::-webkit-scrollbar { display: none; }
+.account-chip { flex: 0 0 auto; display: grid; gap: 2px; text-align: left; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.05); color: inherit; border-radius: 14px; padding: 8px 12px; cursor: pointer; min-width: 92px; }
+.account-chip strong { font-size: 13px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-chip span { font-size: 11px; opacity: .75; }
+.account-chip.active { border-color: var(--green); background: rgba(72,216,137,.12); }
+.account-chip.add { place-items: center; min-width: auto; font-weight: 700; opacity: .85; }
+.account-chip.remove { min-width: auto; place-items: center; opacity: .55; }
+.account-chip.remove:hover { opacity: 1; color: var(--red); }

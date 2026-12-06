@@ -1,6 +1,6 @@
 // Network-first for the app itself so installed copies always pick up new versions;
 // cache is only an offline fallback. Rotation data is never cached by the SW.
-const CACHE_NAME = "brawl-tracker-pwa-v6";
+const CACHE_NAME = "brawl-tracker-pwa-v7";
 const APP_SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest", "./icons/icon.svg"];
 
 self.addEventListener("install", (event) => {

@@ -44,6 +44,12 @@ const i18n = {
     liveEmpty: "Пока каток нет. Сыграй бой — результат появится через ~20 сек после конца боя.",
     liveError: "Нет связи с сервером, пробую снова…",
     liveStreak: "серия",
+    liveAccounts: "аккаунтов",
+    addAccount: "Аккаунт",
+    addAccountHint: "Тег нового аккаунта и ↻",
+    removeAccount: "Удалить аккаунт",
+    removeAccountConfirm: "Удалить аккаунт и всю его историю:",
+    accountSwitched: "Аккаунт",
     currentMaps: "Сейчас в игре",
     currentMapsHint: "Живая ротация из официального API Supercell.",
     mapsUpdated: "Обновлено",
@@ -140,6 +146,12 @@ const i18n = {
     liveEmpty: "No matches yet. Play a game — it appears ~20 s after the battle ends.",
     liveError: "Connection problem, retrying…",
     liveStreak: "streak",
+    liveAccounts: "accounts",
+    addAccount: "Account",
+    addAccountHint: "New account tag, then ↻",
+    removeAccount: "Remove account",
+    removeAccountConfirm: "Remove the account and all its history:",
+    accountSwitched: "Account",
     currentMaps: "Live maps",
     currentMapsHint: "Live rotation from the official Supercell API.",
     mapsUpdated: "Updated",
@@ -274,20 +286,51 @@ let deferredInstallPrompt = null;
 let state = loadState();
 
 function loadState() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-    return {
-      language: saved.language || "ru",
-      playerTag: saved.playerTag || "",
-      syncIntervalMinutes: saved.syncIntervalMinutes || 10,
-      trophyGoal: saved.trophyGoal || null,
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") || {}; } catch {}
+  const next = {
+    language: saved.language || "ru",
+    playerTag: saved.playerTag || "",
+    syncIntervalMinutes: saved.syncIntervalMinutes || 10,
+    trophyGoal: saved.trophyGoal || null,
+    maps: saved.maps && Array.isArray(saved.maps.events) ? saved.maps : { events: [], fetchedAt: null },
+    live: { on: Boolean(saved.live?.on), manualOff: Boolean(saved.live?.manualOff), sessionStart: saved.live?.sessionStart || null },
+    accounts: saved.accounts && typeof saved.accounts === "object" ? saved.accounts : {}
+  };
+  // Migrate the old single-account layout.
+  if (next.playerTag && !next.accounts[next.playerTag]) {
+    next.accounts[next.playerTag] = {
+      tag: next.playerTag,
+      name: saved.snapshots?.at?.(-1)?.name || "",
       snapshots: Array.isArray(saved.snapshots) ? saved.snapshots : [],
-      maps: saved.maps && Array.isArray(saved.maps.events) ? saved.maps : { events: [], fetchedAt: null },
-      live: saved.live && Array.isArray(saved.live.matches) ? saved.live : { on: false, matches: [], sessionStart: null }
+      matches: Array.isArray(saved.live?.matches) ? saved.live.matches : []
     };
-  } catch {
-    return { language: "ru", playerTag: "", syncIntervalMinutes: 10, trophyGoal: null, snapshots: [], maps: { events: [], fetchedAt: null } };
   }
+  for (const acc of Object.values(next.accounts)) {
+    acc.snapshots = Array.isArray(acc.snapshots) ? acc.snapshots : [];
+    acc.matches = Array.isArray(acc.matches) ? acc.matches : [];
+  }
+  // Views onto the active account (non-enumerable, so they are not saved twice).
+  const empty = () => ({ snapshots: [], matches: [] });
+  Object.defineProperty(next, "snapshots", {
+    get: () => next.accounts[next.playerTag]?.snapshots || empty().snapshots,
+    set: (value) => { if (next.accounts[next.playerTag]) next.accounts[next.playerTag].snapshots = value; }
+  });
+  Object.defineProperty(next.live, "matches", {
+    get: () => next.accounts[next.playerTag]?.matches || empty().matches,
+    set: (value) => { if (next.accounts[next.playerTag]) next.accounts[next.playerTag].matches = value; }
+  });
+  return next;
+}
+
+function ensureAccount(tag) {
+  tag = normalizeTag(tag);
+  if (!state.accounts[tag]) state.accounts[tag] = { tag, name: "", snapshots: [], matches: [] };
+  return state.accounts[tag];
+}
+
+function accountTags() {
+  return Object.keys(state.accounts);
 }
 
 function saveState() {
@@ -744,31 +787,52 @@ async function fetchProfile(tag) {
   };
 }
 
+async function syncAccount(tag) {
+  const profile = await fetchProfile(tag);
+  const acc = ensureAccount(tag);
+  acc.name = profile.name;
+  acc.trophies = profile.trophies;
+  acc.snapshots = [...acc.snapshots, profile].slice(-240);
+  saveState();
+  return profile;
+}
+
 async function syncNow() {
   const tag = normalizeTag(els.playerTagInput.value || state.playerTag);
   if (tag.length < 3) {
     setStatus("bad", t("statusReady"));
     return;
   }
-  state.playerTag = tag;
+  const isNew = !state.accounts[tag];
+  ensureAccount(tag);
+  state.playerTag = tag; // a new tag is added as another account and becomes active
   state.syncIntervalMinutes = Number(els.intervalInput.value || 10);
   saveState();
+  if (isNew) { delete liveBaselines[tag]; renderAccounts(); }
 
   els.syncButton.disabled = true;
   setStatus("", t("syncing"));
   try {
-    const profile = await fetchProfile(tag);
-    state.snapshots.push(profile);
-    state.snapshots = state.snapshots.slice(-240);
-    saveState();
+    const profile = await syncAccount(tag);
     setStatus("good", `${t("synced")} ${profile.name}: ${formatNumber(profile.trophies)} ${t("trophies")}.`);
     render();
+    renderAccounts();
     if (!liveState().on) autoStartLive();
   } catch (error) {
+    if (isNew && !state.accounts[tag].snapshots.length) removeAccount(tag, true);
     setStatus("bad", `${t("syncError")}: ${error.message}`);
   } finally {
     els.syncButton.disabled = false;
   }
+}
+
+// Background accounts are recorded too: snapshot every saved account, not only the active one.
+async function syncAllAccounts() {
+  for (const tag of accountTags()) {
+    if (tag === state.playerTag) { await syncNow(); continue; }
+    try { await syncAccount(tag); } catch {}
+  }
+  renderAccounts();
 }
 
 async function loadMaps() {
@@ -877,8 +941,8 @@ function bindEvents() {
 
 function scheduleAutoSync() {
   window.setInterval(() => {
-    if (!state.playerTag) return;
-    syncNow();
+    if (!accountTags().length) return;
+    syncAllAccounts();
   }, Math.max(2, Number(state.syncIntervalMinutes || 10)) * 60_000);
 }
 
@@ -887,10 +951,9 @@ function scheduleAutoSync() {
 // Polling it and diffing per-brawler trophies gives one entry per finished match.
 const LIVE_POLL_MS = 20_000;
 let liveTimer = null;
-let liveBaseline = null; // { trophies, brawlers: {id: {trophies, streak}} }
+const liveBaselines = {}; // tag -> { trophies, brawlers: {id: {trophies, streak}} }
 
 function liveState() {
-  if (!state.live) state.live = { on: false, matches: [], sessionStart: null };
   return state.live;
 }
 
@@ -908,33 +971,110 @@ function titleCase(name) {
   return String(name || "").toLowerCase().replace(/(^|[\s-])\S/g, (c) => c.toUpperCase());
 }
 
-async function livePoll() {
-  const live = liveState();
-  if (!live.on || document.hidden) return;
-  try {
-    const now = await fetchLivePlayer(state.playerTag);
-    if (liveBaseline) {
-      const found = [];
-      for (const [id, b] of Object.entries(now.brawlers)) {
-        const prev = liveBaseline.brawlers[id];
-        if (prev && prev.trophies !== b.trophies) {
-          const delta = b.trophies - prev.trophies;
-          found.push({ at: new Date().toISOString(), brawlerId: Number(id), brawler: titleCase(b.name), delta, trophies: b.trophies, streak: b.streak, total: now.trophies });
-        }
-      }
-      if (found.length) {
-        live.matches = [...found, ...live.matches].slice(0, 200);
-        saveState();
-        if (navigator.vibrate) navigator.vibrate(found.some((m) => m.delta > 0) ? 60 : [40, 60, 40]);
+let livePolling = false;
+
+async function pollAccount(tag) {
+  const acc = ensureAccount(tag);
+  const now = await fetchLivePlayer(tag);
+  const base = liveBaselines[tag];
+  let found = [];
+  if (base) {
+    for (const [id, b] of Object.entries(now.brawlers)) {
+      const prev = base.brawlers[id];
+      if (prev && prev.trophies !== b.trophies) {
+        found.push({ at: new Date().toISOString(), brawlerId: Number(id), brawler: titleCase(b.name), delta: b.trophies - prev.trophies, trophies: b.trophies, streak: b.streak, total: now.trophies });
       }
     }
-    liveBaseline = now;
-    els.heroTrophies.textContent = formatNumber(now.trophies);
-    setLiveStatus(t("liveOn"), "on");
-  } catch {
-    setLiveStatus(t("liveError"), "bad");
   }
+  liveBaselines[tag] = now;
+  acc.name = now.name || acc.name;
+  acc.trophies = now.trophies;
+  if (found.length) acc.matches = [...found, ...acc.matches].slice(0, 300);
+  return found;
+}
+
+async function livePoll() {
+  const live = liveState();
+  if (!live.on || document.hidden || livePolling) return;
+  livePolling = true;
+  let ok = false, newOnActive = [];
+  for (const tag of accountTags()) {
+    try {
+      const found = await pollAccount(tag);
+      ok = true;
+      if (tag === state.playerTag) newOnActive = found;
+    } catch {}
+  }
+  livePolling = false;
+  saveState();
+  if (newOnActive.length && navigator.vibrate) navigator.vibrate(newOnActive.some((m) => m.delta > 0) ? 60 : [40, 60, 40]);
+  const active = state.accounts[state.playerTag];
+  if (active?.trophies) els.heroTrophies.textContent = formatNumber(active.trophies);
+  setLiveStatus(ok ? `${t("liveOn")}${accountTags().length > 1 ? ` · ${t("liveAccounts")}: ${accountTags().length}` : ""}` : t("liveError"), ok ? "on" : "bad");
   renderLive();
+  renderAccounts();
+}
+
+// ---------- Accounts ----------
+function sessionDelta(acc) {
+  const since = state.live.sessionStart;
+  return (acc.matches || []).filter((m) => !since || m.at >= since).reduce((a, m) => a + m.delta, 0);
+}
+
+function renderAccounts() {
+  const bar = document.querySelector("#accountBar");
+  if (!bar) return;
+  const chips = accountTags().map((tag) => {
+    const acc = state.accounts[tag];
+    const d = sessionDelta(acc);
+    const trophies = acc.trophies ?? acc.snapshots.at(-1)?.trophies;
+    return `
+      <button type="button" class="account-chip ${tag === state.playerTag ? "active" : ""}" data-account="${escapeHtml(tag)}">
+        <strong>${escapeHtml(acc.name || tag)}</strong>
+        <span>${trophies != null ? `${formatNumber(trophies)} 🏆` : escapeHtml(tag)}${d ? ` <b class="${deltaClass(d)}">${formatDelta(d)}</b>` : ""}</span>
+      </button>`;
+  }).join("");
+  bar.innerHTML = chips + `<button type="button" class="account-chip add" id="addAccountButton">＋ ${t("addAccount")}</button>`
+    + (state.playerTag && state.accounts[state.playerTag] ? `<button type="button" class="account-chip remove" id="removeAccountButton" title="${t("removeAccount")}">✕</button>` : "");
+}
+
+function switchAccount(tag) {
+  if (!state.accounts[tag] || tag === state.playerTag) return;
+  state.playerTag = tag;
+  saveState();
+  render();
+  renderLive();
+  renderAccounts();
+  const acc = state.accounts[tag];
+  setStatus("good", `${t("accountSwitched")}: ${acc.name || tag}`);
+}
+
+function removeAccount(tag, silent = false) {
+  if (!state.accounts[tag]) return;
+  if (!silent && !confirm(`${t("removeAccountConfirm")} ${state.accounts[tag].name || tag}?`)) return;
+  delete state.accounts[tag];
+  delete liveBaselines[tag];
+  if (state.playerTag === tag) state.playerTag = accountTags()[0] || "";
+  saveState();
+  render();
+  renderLive();
+  renderAccounts();
+}
+
+function bindAccounts() {
+  document.querySelector("#accountBar").addEventListener("click", (event) => {
+    const chip = event.target.closest(".account-chip");
+    if (!chip) return;
+    if (chip.id === "addAccountButton") {
+      els.playerTagInput.value = "";
+      els.playerTagInput.placeholder = t("addAccountHint");
+      els.playerTagInput.focus();
+      return;
+    }
+    if (chip.id === "removeAccountButton") { removeAccount(state.playerTag); return; }
+    switchAccount(chip.dataset.account);
+  });
+  renderAccounts();
 }
 
 function setLiveStatus(text, kind) {
@@ -979,9 +1119,10 @@ function startLive() {
   const live = liveState();
   if (els.playerTagInput.value.trim()) state.playerTag = normalizeTag(els.playerTagInput.value);
   if (normalizeTag(state.playerTag).length < 3) { setLiveStatus(t("liveNeedTag"), "bad"); return; }
+  ensureAccount(state.playerTag);
   live.on = true;
   live.sessionStart = new Date().toISOString();
-  liveBaseline = null;
+  for (const key of Object.keys(liveBaselines)) delete liveBaselines[key];
   saveState();
   clearInterval(liveTimer);
   liveTimer = setInterval(livePoll, LIVE_POLL_MS);
@@ -1017,6 +1158,7 @@ function autoStartLive() {
 
 async function boot() {
   bindEvents();
+  bindAccounts();
   setStatus("", t("statusReady"));
   bindLive();
   render();
@@ -1027,10 +1169,10 @@ async function boot() {
   window.setInterval(loadMaps, 10 * 60_000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) loadMaps(); });
   // Fresh profile on every open (plus the periodic auto sync).
-  if (state.playerTag) syncNow();
+  if (accountTags().length) syncAllAccounts();
   document.addEventListener("visibilitychange", () => {
     const last = latestSnapshot();
-    if (!document.hidden && state.playerTag && (!last || Date.now() - Date.parse(last.capturedAt) > 5 * 60_000)) syncNow();
+    if (!document.hidden && state.playerTag && (!last || Date.now() - Date.parse(last.capturedAt) > 5 * 60_000)) syncAllAccounts();
   });
   if ("serviceWorker" in navigator) {
     // Auto-update the app itself: check for a new version regularly and reload once it takes over.
